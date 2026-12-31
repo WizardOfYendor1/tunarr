@@ -1,0 +1,73 @@
+# Builds a linux/amd64 test image of this branch and attaches it to the run as
+# a `docker load`-able tar. Not for release; delete with the branch.
+name: Test image (mpegts concat fix)
+
+on:
+  push:
+    branches:
+      - test-image/mpegts-concat-fix
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Optional. When both repository secrets are set, the image is also
+      # pushed to Docker Hub as <username>/tunarr:mpegts-concat-loop-timestamps.
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set version
+        run: echo "TUNARR_BUILD=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image tar
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          target: full-stack
+          build-args: |
+            is_edge_build=false
+            tunarr_version=concat-fix-upstream
+            tunarr_build=${{ env.TUNARR_BUILD }}
+            exec_target=linux-x64
+          tags: tunarr:mpegts-concat-loop-timestamps
+          # Links the GHCR package to this repo so it shows on the repo page.
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=docker,dest=${{ runner.temp }}/tunarr-concat-fix.tar
+
+      - name: Push to GitHub Container Registry
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tunarr"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker load -i "${{ runner.temp }}/tunarr-concat-fix.tar"
+          for tag in mpegts-concat-loop-timestamps concat-fix; do
+            docker tag tunarr:mpegts-concat-loop-timestamps "$repo:$tag"
+            docker push "$repo:$tag"
+          done
+
+      - name: Push to Docker Hub
+        if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          docker load -i "${{ runner.temp }}/tunarr-concat-fix.tar"
+          docker tag tunarr:mpegts-concat-loop-timestamps "$DOCKERHUB_USERNAME/tunarr:mpegts-concat-loop-timestamps"
+          docker push "$DOCKERHUB_USERNAME/tunarr:mpegts-concat-loop-timestamps"
+
+      - name: Compress
+        run: gzip -1 "${{ runner.temp }}/tunarr-concat-fix.tar"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tunarr-concat-fix-image
+          path: ${{ runner.temp }}/tunarr-concat-fix.tar.gz
+          retention-days: 14
+          compression-level: 0
