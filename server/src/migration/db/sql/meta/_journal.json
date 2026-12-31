@@ -379,6 +379,90 @@
       "when": 1791321608746,
       "tag": "0053_real_raza",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1792324263139,
+      "tag": "0054_unknown_exodus",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1793564678401,
+      "tag": "0055_outstanding_maelstrom",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1795387942545,
+      "tag": "0056_silent_glorian",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1796697008058,
+      "tag": "0057_curvy_omega_sentinel",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1796705858074,
+      "tag": "0058_chubby_drax",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1796845040932,
+      "tag": "0059_complete_oracle",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1797172446487,
+      "tag": "0060_next_christian_walker",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1797462471085,
+      "tag": "0061_safe_black_bird",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1797524579759,
+      "tag": "0062_abnormal_tomas",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "6",
+      "when": 1797537407536,
+      "tag": "0063_offline_clip_without_fallback_to_pic",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1797713550084,
+      "tag": "0064_lyrical_layla_miller",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1797896279652,
+      "tag": "0065_nebulous_reavers",
+      "breakpoints": true
     }
   ]
 }

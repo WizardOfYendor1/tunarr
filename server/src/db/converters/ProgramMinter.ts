@@ -64,35 +64,48 @@ export class ProgramDaoMinter {
     localFolderId?: string,
     now: number = +dayjs(),
   ): NewProgramWithRelations {
-    return match(program)
-      .with({ type: 'movie' }, (movie) =>
-        this.mintMovie(mediaSource, mediaLibrary, movie, localFolderId, now),
-      )
-      .with({ type: 'episode' }, (episode) =>
-        this.mintEpisode(
+    switch (program.type) {
+      case 'movie':
+        return this.mintMovie(
           mediaSource,
           mediaLibrary,
-          episode,
+          program,
           localFolderId,
           now,
-        ),
-      )
-      .with({ type: 'track' }, (track) =>
-        this.mintMusicTrack(
+        );
+      case 'episode':
+        return this.mintEpisode(
           mediaSource,
           mediaLibrary,
-          track,
+          program,
           localFolderId,
           now,
-        ),
-      )
-      .with({ type: 'music_video' }, (mv) =>
-        this.mintMusicVideo(mediaSource, mediaLibrary, mv, localFolderId, now),
-      )
-      .with({ type: 'other_video' }, (ov) =>
-        this.mintOtherVideo(mediaSource, mediaLibrary, ov, localFolderId, now),
-      )
-      .exhaustive();
+        );
+      case 'track':
+        return this.mintMusicTrack(
+          mediaSource,
+          mediaLibrary,
+          program,
+          localFolderId,
+          now,
+        );
+      case 'music_video':
+        return this.mintMusicVideo(
+          mediaSource,
+          mediaLibrary,
+          program,
+          localFolderId,
+          now,
+        );
+      case 'other_video':
+        return this.mintOtherVideo(
+          mediaSource,
+          mediaLibrary,
+          program,
+          localFolderId,
+          now,
+        );
+    }
   }
 
   mintMovie(
@@ -117,6 +130,8 @@ export class ProgramDaoMinter {
       plot: movie.plot,
       tagline: movie.tagline,
       rating: movie.rating,
+      audienceRating: movie.audienceRating ?? null,
+      criticRating: movie.criticRating ?? null,
       summary: movie.summary,
       title: movie.title,
       type: ProgramType.Movie,
@@ -183,7 +198,7 @@ export class ProgramDaoMinter {
           colorTransfer: stream.colorTransfer ?? null,
           colorPrimaries: stream.colorPrimaries ?? null,
           default: stream.default ?? false,
-          //TODO: forced: stream.forced
+          forced: stream.forced ?? false,
           language: LanguageService.normalizeLanguageCode(
             stream.languageCodeISO6392,
           ),
@@ -504,6 +519,9 @@ export class ProgramDaoMinter {
       updatedAt: now,
       canonicalId: video.canonicalId,
       state: 'ok',
+      summary: video.summary,
+      plot: video.plot,
+      tagline: video.tagline,
     } satisfies NewOtherVideoProgram;
 
     return {

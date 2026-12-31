@@ -6,6 +6,7 @@ import { maxBy, minBy, sumBy } from 'lodash-es';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { createFakeProgramOrm } from '../../testing/fakes/entityCreators.ts';
 import { groupByUniq } from '../../util/index.ts';
+import type { ProgramIterator } from './ProgramIterator.ts';
 import type { SlotSchedulerProgram } from './slotSchedulerUtil.js';
 import {
   createFillerIterators,
@@ -32,6 +33,75 @@ function inMoviesShow(
         }
       : program,
   );
+}
+
+const hourMs = 60 * 60 * 1000;
+
+function hourLongEpisodes(count: number): SlotSchedulerProgram[] {
+  return Array.from({ length: count }, (_, i) => ({
+    ...createFakeProgramOrm({
+      uuid: `ep${i + 1}`,
+      title: `Episode ${i + 1}`,
+      type: 'episode',
+      duration: hourMs,
+      episode: i + 1,
+      tvShowUuid: 'show1',
+    }),
+    parentFillerLists: [],
+    parentCustomShows: [],
+    parentSmartCollections: [],
+  }));
+}
+
+// One continue slot at midnight, then a rerun slot at each given hour.
+function mixedGroupSlots(
+  reruns: { hour: number; overflow: 'flex' | 'continue' }[],
+) {
+  const shared = {
+    type: 'show' as const,
+    showId: 'show1',
+    order: 'next' as const,
+    direction: 'asc' as const,
+    seasonFilter: [],
+    seasonExcludeFilter: [],
+    iterationGroup: randomUUID(),
+  };
+  return [
+    {
+      ...shared,
+      id: randomUUID(),
+      startTime: 0,
+      linkMode: 'continue' as const,
+    },
+    ...reruns.map(({ hour, overflow }) => ({
+      ...shared,
+      id: randomUUID(),
+      startTime: hour * hourMs,
+      linkMode: 'rerun' as const,
+      rerunOverflow: overflow,
+    })),
+  ];
+}
+
+function createMixedGroupIterators(overflows: ('flex' | 'continue')[]) {
+  const slots = mixedGroupSlots(
+    overflows.map((overflow, i) => ({ hour: i + 1, overflow })),
+  );
+  const { iterators } = createSlotIterators(
+    slots,
+    createProgramMap(hourLongEpisodes(12)),
+    new Random(MersenneTwister19937.seed(42)),
+  );
+  return { iterators, slotIds: slots.map((slot) => slot.id) };
+}
+
+// The IDs of the next `count` programs an iterator airs.
+function take(iterator: ProgramIterator | undefined, count: number) {
+  return Array.from({ length: count }, () => {
+    const program = iterator?.current({ slotDuration: hourMs, timeCursor: 0 });
+    iterator?.next();
+    return program?.type === 'content' ? program.id : undefined;
+  });
 }
 
 describe('createSlotIterators unit', () => {
@@ -656,6 +726,40 @@ describe('createSlotIterators unit', () => {
     expect(itRerun.current(state)?.id).toBe('ep3');
   });
 
+  test('mixed group: rerun(continue) airs each new program once', () => {
+    const { iterators, slotIds } = createMixedGroupIterators(['continue']);
+    const [continueId = '', rerunId = ''] = slotIds;
+
+    expect(take(iterators.get(continueId), 1)).toEqual(['ep1']);
+    expect(take(iterators.get(rerunId), 4)).toEqual([
+      'ep1',
+      'ep2',
+      'ep3',
+      'ep4',
+    ]);
+    expect(take(iterators.get(continueId), 1)).toEqual(['ep5']);
+  });
+
+  test('mixed group: a later rerun replays the overflow of an earlier one', () => {
+    const { iterators, slotIds } = createMixedGroupIterators([
+      'continue',
+      'continue',
+    ]);
+    const [continueId = '', firstRerunId = '', secondRerunId = ''] = slotIds;
+
+    expect(take(iterators.get(continueId), 1)).toEqual(['ep1']);
+    expect(take(iterators.get(firstRerunId), 3)).toEqual(['ep1', 'ep2', 'ep3']);
+    expect(take(iterators.get(secondRerunId), 5)).toEqual([
+      'ep1',
+      'ep2',
+      'ep3',
+      'ep4',
+      'ep5',
+    ]);
+    // The first rerun slot has not aired what the second one added.
+    expect(take(iterators.get(firstRerunId), 3)).toEqual(['ep4', 'ep5', 'ep6']);
+  });
+
   test('one filler list at two orders builds an iterator for each', () => {
     const fillerListId = randomUUID();
     const fillerPrograms: SlotSchedulerProgram[] = Array.from(
@@ -974,7 +1078,7 @@ describe('TimeSlotService', () => {
           }
 
           // Content always starts on the 30m mark.
-          expect(t % (30 * 60 * 1000)).toBe(0);
+          expect(+dayjs(t).mod(30 * 60 * 1000, true)).toBe(0);
           t += item.duration;
         }
       });
@@ -1067,7 +1171,7 @@ describe('TimeSlotService', () => {
           .add(6, 'hour')
           .valueOf();
         for (const { offset } of shortEntries) {
-          expect(offset % (5 * 60 * 1000)).toBe(0);
+          expect(+dayjs(offset).mod(5 * 60 * 1000, true)).toBe(0);
         }
         expect(
           shortEntries.every(({ offset }) => {
@@ -1078,7 +1182,7 @@ describe('TimeSlotService', () => {
 
         // The un-overridden slot keeps the schedule-level 30m grid.
         for (const { offset } of longEntries) {
-          expect(offset % (30 * 60 * 1000)).toBe(0);
+          expect(+dayjs(offset).mod(30 * 60 * 1000, true)).toBe(0);
         }
       });
 
@@ -2048,6 +2152,84 @@ describe('TimeSlotService', () => {
     });
   });
 
+  describe('rerun overflow in a mixed link group', () => {
+    const start = dayjs('2025-01-06');
+
+    // What airs in each slot, by day. A slot runs until the next one starts,
+    // and everything from `endHour` to midnight is flex.
+    async function airedByDay(
+      reruns: { hour: number; overflow: 'flex' | 'continue' }[],
+      endHour: number,
+    ) {
+      const slots = mixedGroupSlots(reruns);
+      const schedule: TimeSlotSchedule = {
+        type: 'time',
+        flexPreference: 'end',
+        maxDays: 1,
+        padMs: 1,
+        slots: [...slots, { startTime: endHour * hourMs, type: 'flex' }],
+        period: 'day',
+        latenessMs: 0,
+        overflow: { type: 'duration', maxMs: 0 },
+        timeZoneOffset: 0,
+      };
+      const { lineup } = await scheduleTimeSlots(
+        schedule,
+        hourLongEpisodes(24),
+        [7],
+        0,
+        start,
+        { endTime: start.add(2, 'day') },
+      );
+
+      const days = [0, 1].map(() => slots.map((): string[] => []));
+      let offset = 0;
+      for (const item of lineup) {
+        if (item.type === 'content' && item.id) {
+          const timeOfDay = offset % (24 * hourMs);
+          const slotIndex = slots.findLastIndex(
+            (slot) => slot.startTime <= timeOfDay,
+          );
+          days[Math.floor(offset / (24 * hourMs))]?.[slotIndex]?.push(item.id);
+        }
+        offset += item.duration;
+      }
+      return days;
+    }
+
+    const eps = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => `ep${from + i}`);
+
+    test('new episodes air once each, and the next day carries on', async () => {
+      expect(await airedByDay([{ hour: 2, overflow: 'continue' }], 8)).toEqual([
+        [eps(1, 2), eps(1, 6)],
+        [eps(7, 8), eps(7, 12)],
+      ]);
+    });
+
+    test('two rerun slots share the new episodes', async () => {
+      expect(
+        await airedByDay(
+          [
+            { hour: 2, overflow: 'continue' },
+            { hour: 6, overflow: 'continue' },
+          ],
+          12,
+        ),
+      ).toEqual([
+        [eps(1, 2), eps(1, 4), eps(1, 6)],
+        [eps(7, 8), eps(7, 10), eps(7, 12)],
+      ]);
+    });
+
+    test('flex overflow only replays', async () => {
+      expect(await airedByDay([{ hour: 2, overflow: 'flex' }], 8)).toEqual([
+        [eps(1, 2), eps(1, 2)],
+        [eps(3, 4), eps(3, 4)],
+      ]);
+    });
+  });
+
   describe('max overflow', () => {
     test('inner loop allows programs to overflow into the overflow buffer', async () => {
       // Slot A (movie) at 0, Slot B (show) at 2h — bounds Slot A to 2 hours.
@@ -2466,6 +2648,42 @@ describe('TimeSlotService', () => {
       expect(wallClock.hour()).toBe(18); // 6 PM EST
       expect(wallClock.minute()).toBe(0);
     });
+
+    // Rebuilding channels build in chunks that start mid-period. Slot times
+    // count from the period start, so a chunk that starts after the clock
+    // change must still measure DST from before it.
+    test.each([
+      ['spring forward', '2025-03-09 12:00:00'],
+      ['fall back', '2025-11-02 12:00:00'],
+    ])(
+      '%s: a build that starts mid-day after the change keeps the 6 PM slot at 6 PM',
+      async (_name, start) => {
+        const { movies, episodes, episodeUuids } = makeDstPrograms();
+        const episodeUuidSet = new Set(episodeUuids);
+
+        const result = await scheduleTimeSlots(
+          makeDstSchedule(),
+          [...movies, ...episodes],
+          [1, 2, 3, 4],
+          undefined,
+          makeStartTime(start),
+          { endTime: makeStartTime(start).add(1, 'day') },
+        );
+
+        const episodeStarts = itemStartTimes(result)
+          .filter(
+            ({ item }) =>
+              item.type === 'content' && episodeUuidSet.has(item.id ?? ''),
+          )
+          .map(({ start }) => dayjs(start).tz(TZ));
+
+        expect(episodeStarts.length).toBeGreaterThan(0);
+        const first = episodeStarts[0];
+        expect(first?.format('YYYY-MM-DD HH:mm')).toBe(
+          `${start.slice(0, 10)} 18:00`,
+        );
+      },
+    );
 
     test('fall back: show slot does NOT appear at 5 PM (one hour early) without DST compensation', async () => {
       const { movies, episodes, episodeUuids } = makeDstPrograms();
@@ -4323,5 +4541,82 @@ describe('mid-roll break budgeting', () => {
 
     expect(breakLengths(slotItems)).toEqual([3 * oneMin]);
     expect(sumBy(slotItems, ({ item }) => item.duration)).toBe(oneHour);
+  });
+});
+
+describe('padding in a zone with a quarter-hour offset', () => {
+  // Asia/Kathmandu is UTC+5:45, so a pad aligned to UTC lands 15 minutes off
+  // every local hour.
+  const TZ = 'Asia/Kathmandu';
+  const oneMin = 60 * 1000;
+
+  let originalTZ: string | undefined;
+  beforeAll(() => {
+    originalTZ = process.env['TZ'];
+    process.env['TZ'] = TZ;
+  });
+  afterAll(() => {
+    if (originalTZ !== undefined) {
+      process.env['TZ'] = originalTZ;
+    } else {
+      delete process.env['TZ'];
+    }
+  });
+
+  test('programs start on the local hour with a one-hour pad', async () => {
+    const programs: SlotSchedulerProgram[] = Array.from(
+      { length: 30 },
+      (_, i) => ({
+        ...createFakeProgramOrm({
+          uuid: `movie-${i + 1}`,
+          type: 'movie',
+          duration: 50 * oneMin,
+        }),
+        parentFillerLists: [],
+        parentCustomShows: [],
+        parentSmartCollections: [],
+      }),
+    );
+
+    const schedule: TimeSlotSchedule = {
+      type: 'time',
+      flexPreference: 'end',
+      maxDays: 1,
+      padMs: 60 * oneMin,
+      latenessMs: 0,
+      overflow: { type: 'duration', maxMs: 0 },
+      period: 'day',
+      timeZoneOffset: 0,
+      slots: [
+        {
+          id: randomUUID(),
+          startTime: 0,
+          type: 'custom-show',
+          customShowId: moviesShowId,
+          order: 'next',
+          direction: 'asc',
+        },
+      ],
+    };
+
+    const start = dayjs('2025-01-06');
+    const result = await scheduleTimeSlots(
+      schedule,
+      inMoviesShow(programs),
+      undefined,
+      0,
+      start,
+    );
+
+    const starts: number[] = [];
+    let t = result.startTime;
+    for (const item of result.lineup) {
+      if (item.type === 'custom') starts.push(t);
+      t += item.duration;
+    }
+
+    expect(starts[0]).toBe(+start);
+    expect(starts.length).toBeGreaterThan(20);
+    expect(starts.filter((s) => dayjs(s).minute() !== 0)).toEqual([]);
   });
 });

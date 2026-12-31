@@ -1,16 +1,18 @@
 import { tag } from '@tunarr/types';
+import axios from 'axios';
 import type { FastifyReply } from 'fastify';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { anything, instance, mock, when } from 'ts-mockito';
 import { v4 } from 'uuid';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { IProgramDB } from '../db/interfaces/IProgramDB.ts';
 import type { MediaSourceDB } from '../db/mediaSourceDB.ts';
 import type { Artwork } from '../db/schema/Artwork.ts';
 import type { MediaSourceId } from '../db/schema/base.ts';
 import type { DrizzleDBAccess } from '../db/schema/index.ts';
+import { isBlockedOutboundUrlError } from '../util/outboundRequests.ts';
 import { ArtworkService } from './ArtworkService.ts';
 import type { FeatureFlagService } from './FeatureFlagService.ts';
 import type { ImageCache } from './ImageCache.ts';
@@ -331,13 +333,14 @@ const SOURCE_PATH = 'http://plex.local:32400/library/metadata/1/thumb/2';
  */
 function makeStoredArtworkService(
   sourceType: 'plex' | 'jellyfin' | 'emby' | 'local',
+  sourcePath: string = SOURCE_PATH,
 ) {
   const programDB = {
     getProgramById: vi.fn().mockResolvedValue({
       artwork: [
         {
           artworkType: 'poster',
-          sourcePath: SOURCE_PATH,
+          sourcePath,
           cachePath: null,
         } as unknown as Artwork,
       ],
@@ -349,6 +352,7 @@ function makeStoredArtworkService(
   const mediaSourceDB = {
     getById: vi.fn().mockResolvedValue({
       type: sourceType,
+      uri: 'http://plex.local:32400',
       accessToken: ACCESS_TOKEN,
     }),
   } as unknown as MediaSourceDB;
@@ -389,6 +393,35 @@ describe('ArtworkService credential handling', () => {
     },
   );
 
+  test.each(['plex', 'jellyfin', 'emby'] as const)(
+    'does not send the %s access token to another host',
+    async (sourceType) => {
+      const offHostPath = 'http://attacker.example/latest/meta-data/poster';
+      const result = await makeStoredArtworkService(
+        sourceType,
+        offHostPath,
+      ).resolveArtwork('program-1', 'program', 'poster');
+
+      expect(result.kind).toBe('url');
+      if (result.kind !== 'url') return;
+
+      expect(result.url).toBe(offHostPath);
+      expect(result.headers).toBeUndefined();
+    },
+  );
+
+  test('treats a different port on the same host as another host', async () => {
+    const result = await makeStoredArtworkService(
+      'plex',
+      'http://plex.local:8080/library/metadata/1/thumb/2',
+    ).resolveArtwork('program-1', 'program', 'poster');
+
+    expect(result.kind).toBe('url');
+    if (result.kind !== 'url') return;
+
+    expect(result.headers).toBeUndefined();
+  });
+
   test('does not attach credentials for a local media source', async () => {
     const result = await makeStoredArtworkService('local').resolveArtwork(
       'program-1',
@@ -405,6 +438,16 @@ describe('ArtworkService credential handling', () => {
 });
 
 describe('ArtworkService serveArtwork', () => {
+  // Proxied requests would otherwise hit the network and can outlast the
+  // test timeout on CI.
+  beforeEach(() => {
+    vi.spyOn(axios, 'request').mockRejectedValue(new Error('no network'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   test('never redirects a credentialed URL, even with proxyArtwork disabled', async () => {
     const redirect = vi.fn();
     const reply = {
@@ -470,5 +513,39 @@ describe('ArtworkService serveArtwork', () => {
     // Derived results are credentialed too, so they must not be redirected
     // either.
     expect(redirect).not.toHaveBeenCalled();
+  });
+});
+
+describe('ArtworkService serveArtwork outbound guard', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Drives the real axios request so the refusal is the guard's, not a mock's.
+  // The guard rejects the IP literal before any socket opens.
+  test('refuses to proxy artwork from a cloud metadata address', async () => {
+    const request = vi.spyOn(axios, 'request');
+    const status = vi.fn().mockReturnThis();
+    const reply = {
+      redirect: vi.fn(),
+      status,
+      headers: vi.fn().mockReturnThis(),
+      send: vi.fn().mockReturnThis(),
+    } as unknown as FastifyReply;
+
+    await makeStoredArtworkService('plex').serveArtwork(
+      {
+        kind: 'url',
+        url: 'http://169.254.169.254/latest/meta-data/',
+        headers: { 'X-Plex-Token': ACCESS_TOKEN },
+      },
+      reply,
+    );
+
+    expect(request).toHaveBeenCalledOnce();
+    await expect(request.mock.results[0]?.value).rejects.toSatisfy(
+      isBlockedOutboundUrlError,
+    );
+    expect(status).toHaveBeenCalledWith(502);
   });
 });

@@ -9,7 +9,6 @@ import type {
   FeatureFlags,
   FfmpegSettings,
   HdhrSettings,
-  PlexStreamSettings,
   SystemSettings,
   XmlTvSettings,
 } from '@tunarr/types';
@@ -22,18 +21,19 @@ import {
   defaultGlobalMediaSourceSettings,
   defaultHdhrSettings,
   defaultLogRollConfig,
-  defaultPlexStreamSettings,
   defaultXmlTvSettings as defaultXmlTvSettingsSchema,
 } from '@tunarr/types';
 import type {
   BackupSettings,
   GlobalMediaSourceSettings,
+  StreamSelectionSettings,
 } from '@tunarr/types/schemas';
 import {
+  defaultStreamSelectionSettings,
   FfmpegSettingsSchema,
   GlobalMediaSourceSettingsSchema,
   HdhrSettingsSchema,
-  PlexStreamSettingsSchema,
+  StreamSelectionSettingsSchema,
   XmlTvSettingsSchema,
 } from '@tunarr/types/schemas';
 import { injectable } from 'inversify';
@@ -47,6 +47,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod/v4';
 import type { Maybe } from '../types/util.ts';
 import { getDefaultLogLevel } from '../util/defaults.ts';
+import { legacyRescanIntervalToSchedule } from '../util/schedulingUtil.ts';
 
 // Version 1 -> 2: slot show ids changed to be the program_grouping ID
 //   rather than the show name.
@@ -57,13 +58,41 @@ export const defaultXmlTvSettings = (dbBasePath: string): XmlTvSettings => ({
   outputPath: path.resolve(dbBasePath, 'xmltv.xml'),
 });
 
+// Settings files from before the scan schedule store `rescanIntervalHours`.
+// Convert it on read. The next write drops the old key.
+function migrateLegacyMediaSourceSettings(value: unknown) {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    'scanSchedule' in value ||
+    !('rescanIntervalHours' in value)
+  ) {
+    return value;
+  }
+
+  const { rescanIntervalHours, ...rest } = value;
+  if (typeof rescanIntervalHours !== 'number') {
+    return rest;
+  }
+
+  return {
+    ...rest,
+    scanSchedule: legacyRescanIntervalToSchedule(rescanIntervalHours),
+  };
+}
+
 export const SettingsSchema = z.object({
   clientId: z.string(),
   hdhr: HdhrSettingsSchema,
   xmltv: XmlTvSettingsSchema,
-  plexStream: PlexStreamSettingsSchema,
   ffmpeg: FfmpegSettingsSchema,
-  mediaSource: GlobalMediaSourceSettingsSchema,
+  mediaSource: z.preprocess(
+    migrateLegacyMediaSourceSettings,
+    GlobalMediaSourceSettingsSchema,
+  ),
+  streamSelection: StreamSelectionSettingsSchema.default(
+    () => defaultStreamSelectionSettings,
+  ),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -76,6 +105,12 @@ export const MigrationStateSchema = z.object({
   isFreshSettings: z.boolean().default(true).optional(),
   hasMigratedTo1_0: z.boolean().optional().default(false),
   hasEnabledLogRollByDefault: z.boolean().optional().default(false),
+  onboardingComplete: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether the first-run welcome checklist was finished or skipped',
+    ),
 });
 
 export type MigrationState = z.infer<typeof MigrationStateSchema>;
@@ -123,9 +158,9 @@ export const defaultSettings = (dbBasePath: string): SettingsFile => ({
     clientId: uuidv4(),
     hdhr: defaultHdhrSettings,
     xmltv: defaultXmlTvSettings(dbBasePath),
-    plexStream: defaultPlexStreamSettings,
     ffmpeg: defaultFfmpegSettings,
     mediaSource: defaultGlobalMediaSourceSettings,
+    streamSelection: defaultStreamSelectionSettings,
   },
   system: {
     backup: {
@@ -193,12 +228,12 @@ export class SettingsDB extends ITypedEventEmitter implements ISettingsDB {
     return this.db.data.settings.hdhr;
   }
 
-  plexSettings(): DeepReadonly<PlexStreamSettings> {
-    return this.db.data.settings.plexStream;
-  }
-
   ffmpegSettings(): ReadableFfmpegSettings {
     return this.db.data.settings.ffmpeg;
+  }
+
+  streamSelectionSettings(): DeepReadonly<StreamSelectionSettings> {
+    return this.db.data.settings.streamSelection;
   }
 
   get ffprobePath(): string {

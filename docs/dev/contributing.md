@@ -7,7 +7,7 @@ Thank you for your interest in contributing to Tunarr! This guide will help you 
 Before you begin, ensure you have the following installed:
 
 - **Node.js 22** or later
-- **pnpm 10.28.0** or later (do not use npm or yarn; easiest to use `corepack` to get the right version)
+- **pnpm 12.15.0** or later (do not use npm or yarn; easiest to use `corepack` to get the right version)
 - **Git**
 - **FFmpeg** (for testing streaming features)
 
@@ -42,7 +42,7 @@ This starts:
 
 ## Dev Containers
 
-The repository ships two [dev container](https://containers.dev/) configurations in `.devcontainer/`. Both include Node 22, pnpm, ffmpeg 7.1.1, and the Meilisearch binary, and both build `@tunarr/types` and `@tunarr/shared` on creation.
+The repository ships two [dev container](https://containers.dev/) configurations in `.devcontainer/`. Both include Node 22, pnpm, ffmpeg 9.1, and the Meilisearch binary, and both build `@tunarr/types` and `@tunarr/shared` on creation.
 
 | Configuration | Use it for | Extra setup |
 |---------------|------------|-------------|
@@ -238,7 +238,7 @@ pnpm i  # Reinstall dependencies to set up hooks
 If hooks are misconfigured or you need to reinstall them:
 
 ```bash
-pnpm exec husky install
+git config core.hooksPath .husky
 ```
 
 ## Commit Messages
@@ -324,7 +324,8 @@ Closes-on-release: #1234
 ```
 
 - The line must start with `Closes-on-release:`. List several issues on one line: `Closes-on-release: #1234, #1240`.
-- When a stable release ships the PR, the release workflow comments on the issue and closes it. Prereleases don't count.
+- When the PR merges into `main` or `dev`, a workflow labels each open issue `pending release`. The label shows the fix is merged and waiting on a release. A manual run of the Pending Release Label workflow with no PR number labels the issues for every merged PR that no stable release has shipped yet.
+- When a stable release ships the PR, the release workflow comments on the issue, closes it, and removes the `pending release` label. Prereleases don't count.
 - When an issue needs several PRs, add the line only to the PR that finishes it.
 
 ## Testing
@@ -398,13 +399,77 @@ pnpm docker-test down         # Stop and remove the container
 pnpm docker-test repro        # Run the stream-repro script in a throwaway container
 ```
 
-`pnpm docker-test repro` builds the same image and runs `.claude/skills/stream-repro/scripts/repro.mjs` inside a throwaway container with the pipeline's GPU, then copies its report back to a local temp directory. Options after `repro` go to the script; see `.claude/skills/stream-repro/SKILL.md`.
+`pnpm docker-test repro` builds the same image and runs `.agents/skills/stream-repro/scripts/repro.mjs` inside a throwaway container with the pipeline's GPU, then copies its report back to a local temp directory. Options after `repro` go to the script; see `.agents/skills/stream-repro/SKILL.md`.
 
 Any other arguments are passed to `docker compose`. The build includes uncommitted changes. The server listens on port `8001` by default, so the web UI is at `http://<docker-host>:8001/web`.
 
 ### Adding a Pipeline
 
 Add `docker/test/pipelines/<name>.compose.yaml` containing only the settings that pipeline needs. `TUNARR_TEST_PIPELINE=<name>` then selects it.
+
+## Docs Screenshots
+
+The Tunarr UI screenshots in `docs/assets/` and the README come from a script. It boots a throwaway server, seeds demo channels built from generated public-domain titles, and captures each image with Playwright.
+
+```bash
+cd e2e
+pnpm e2e:install-browsers  # first time only
+pnpm docs:screenshots
+```
+
+The run needs `ffmpeg` on the PATH and the Meilisearch binary (`cd server && pnpm install-meilisearch`). The first run spends about two minutes generating demo media. After that a full run takes under two minutes.
+
+- Each shot is one test in `e2e/docs-screenshots/screenshots.spec.ts`, named after its image file
+- Retake some shots with `pnpm docs:screenshots --grep <name>`
+- Add a screenshot by adding a test there, then reference the image from the page
+- Demo content lives in `e2e/docs-screenshots/media.ts` and `seed.ts`
+- Plex and Jellyfin dialogs use display-only servers from `remoteSources.ts`. Screenshots of the Plex and Jellyfin apps themselves are taken by hand
+
+## Release Announcements
+
+Feature releases get a post on the docs site under **Releases**. Bug-fix releases don't need one, because GitHub Releases already lists every change.
+
+Each post lives in its own folder, with its screenshots beside it:
+
+```
+docs/blog/posts/2026.11.2/
+├── index.md
+└── profile-editor.png
+```
+
+Write the post as a draft. Start `index.md` with this front matter:
+
+```yaml
+---
+draft: true
+date: 2026-01-01
+categories:
+  - Releases
+---
+```
+
+- Name the folder anything, such as `next`. The release fills in the rest.
+- Keep the `date` line. The blog plugin fails the docs build on a post without one, drafts included. Any date works, because the release replaces it.
+- Title the post `# Tunarr <version>: <headline>`. Use the expected version or `next`, and the release replaces it with the real one.
+- Keep only one draft post at a time. The release workflow skips promotion when it finds more than one.
+- Everything above `<!-- more -->` is the excerpt on the Releases page.
+- Link to the full guide pages rather than repeating them. Paths are relative to the post, such as `../../../configure/stream-selection.md`.
+- Preview the site, drafts included, with `pip install mkdocs-material mkdocs-glightbox mkdocs-static-i18n`, then `mkdocs serve` from the repo root. `mkdocs build` leaves drafts out.
+
+### Publishing
+
+Each stable release opens a PR titled `docs(blog): publish the <version> release post` from the `release-post/promote` branch. The PR:
+
+- renames the folder to the version, such as `docs/blog/posts/2026.11.2/`
+- sets `date` to the release date and `slug` to the version, so the post is published at `https://tunarr.com/blog/2026.11.2/`
+- sets the version in a title that starts with `# Tunarr <version>` or `# Tunarr next`
+- removes `draft: true`
+
+Merge the PR if the post describes that release. Close it if the post belongs to a later release. The next release force-pushes the same branch and opens a new PR, so only one promotion PR is ever open.
+
+CI does not run on this PR, because GitHub starts no workflows for PRs opened by `GITHUB_TOKEN`. Preview the post locally if it changed since review.
+
+The docs site deploys when the PR merges. The docs workflow then puts `Read the announcement: <link>` at the top of the GitHub release notes. It skips releases that already contain the link, so a post published by hand gets linked on the next docs deploy too.
 
 ## Architecture Overview
 
@@ -512,6 +577,7 @@ Each outside contributor may have up to 5 PRs open for review at once. When you 
 ### During review
 
 - Address each comment with a change scoped to that comment. Don't regenerate or rewrite unrelated code, because that forces the reviewer to start over.
+- When a review finds issues, the PR is labeled `changes requested`. Once you have addressed every finding, comment `/ready` on the PR. A bot removes the label, which puts the PR back in the review queue. Pushing commits alone doesn't, because a push may hold only part of the fixes.
 - If you don't know why your code does something, say so. Then find out before you change it.
 - A PR whose author can't answer questions about their own code will be closed.
 - A PR that doesn't follow this policy or the [AI use](#ai-use) rules is labeled `needs policy fix`. The bot applies it when the "AI use" section is missing or contradicted by the commits, and removes it once that's fixed. A maintainer applies it by hand for anything else and comments with what to change.

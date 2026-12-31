@@ -1,6 +1,6 @@
 import { tag } from '@tunarr/types';
 import type { TimeSlotSchedule } from '@tunarr/types/api';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { chunk, range } from 'lodash-es';
 import { randomUUID } from 'node:crypto';
 import { container } from '../../src/container.ts';
@@ -366,11 +366,19 @@ export type CreateChannelOptions = {
   number: number;
   name?: string;
   transcodeConfigId: string;
+  onDemand?: boolean;
+  startTime?: number;
 };
 
 export async function createChannelViaApi(
   app: FastifyInstance,
-  { number, name, transcodeConfigId }: CreateChannelOptions,
+  {
+    number,
+    name,
+    transcodeConfigId,
+    onDemand,
+    startTime = Date.now(),
+  }: CreateChannelOptions,
 ): Promise<string> {
   const res = await app.inject({
     method: 'POST',
@@ -385,13 +393,13 @@ export async function createChannelViaApi(
         guideMinimumDuration: 30000,
         icon: { path: '', width: 0, duration: 0, position: 'bottom-right' },
         id: '00000000-0000-0000-0000-000000000000',
-        startTime: Date.now(),
+        startTime,
         stealth: false,
         offline: { mode: 'pic' },
         streamMode: 'hls',
         transcodeConfigId,
         disableFillerOverlay: false,
-        subtitlesEnabled: false,
+        ...(onDemand ? { onDemand: { enabled: true } } : {}),
       },
     },
   });
@@ -495,7 +503,8 @@ export function saveTimeSlotSchedule(
   channelId: string,
   programIds: string[],
   schedule: TimeSlotSchedule,
-) {
+  extra: { rebuildEachCycle?: boolean } = {},
+): Promise<LightMyRequestResponse> {
   return app.inject({
     method: 'POST',
     url: `/api/channels/${channelId}/programming`,
@@ -504,6 +513,7 @@ export function saveTimeSlotSchedule(
       programs: programIds,
       schedule,
       seed: [1, 2, 3, 4],
+      ...extra,
     },
   });
 }

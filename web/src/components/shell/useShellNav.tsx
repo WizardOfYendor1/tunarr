@@ -2,14 +2,15 @@ import type {
   ShellNav,
   ShellNavBadge,
 } from '@/components/ui/patterns/AppShell';
+import { useOnboardingComplete } from '@/hooks/useOnboarding.ts';
 import { useSystemHealthChecks } from '@/hooks/useSystemHealthChecks.ts';
-import useStore from '@/store/index.ts';
 import { useLingui } from '@lingui/react/macro';
 import {
   Computer,
   Home,
   Settings,
   SettingsRemote,
+  Tune,
   Tv,
   VideoLibrary,
 } from '@mui/icons-material';
@@ -36,7 +37,7 @@ const useHealthBadge = (): ShellNavBadge | undefined => {
 // one more entry in `sections`.
 export const useShellNav = (): ShellNav => {
   const { t } = useLingui();
-  const showWelcome = useStore((state) => state.theme.showWelcome);
+  const onboardingComplete = useOnboardingComplete();
   const healthBadge = useHealthBadge();
 
   return useMemo<ShellNav>(
@@ -48,7 +49,7 @@ export const useShellNav = (): ShellNav => {
           to: '/welcome',
           icon: <Home />,
           pages: [],
-          hidden: !showWelcome,
+          hidden: onboardingComplete,
         },
         {
           id: 'guide',
@@ -80,8 +81,8 @@ export const useShellNav = (): ShellNav => {
             },
             {
               id: 'custom-shows',
-              label: t`Custom Shows`,
-              to: '/library/custom-shows',
+              label: t`Playlists`,
+              to: '/library/playlists',
             },
             { id: 'fillers', label: t`Filler Lists`, to: '/library/fillers' },
             {
@@ -89,7 +90,30 @@ export const useShellNav = (): ShellNav => {
               label: t`Smart Collections`,
               to: '/library/smart_collections',
             },
+            {
+              id: 'remote-sources',
+              label: t`Remote Streams`,
+              to: '/library/remote-sources',
+            },
             { id: 'trash', label: t`Trash`, to: '/library/trash' },
+          ],
+        },
+        {
+          id: 'profiles',
+          label: t`Profiles`,
+          to: '/profiles/transcode',
+          icon: <Tune />,
+          pages: [
+            {
+              id: 'transcode-configs',
+              label: t`Transcode Configs`,
+              to: '/profiles/transcode',
+            },
+            {
+              id: 'stream-selection',
+              label: t`Stream Selection`,
+              to: '/profiles/stream-selection',
+            },
           ],
         },
         {
@@ -128,6 +152,6 @@ export const useShellNav = (): ShellNav => {
         ],
       },
     }),
-    [healthBadge, showWelcome, t],
+    [healthBadge, onboardingComplete, t],
   );
 };

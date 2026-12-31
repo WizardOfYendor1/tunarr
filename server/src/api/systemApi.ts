@@ -3,7 +3,8 @@ import { serverOptions } from '@/globals.js';
 import { scheduleBackupJobs } from '@/services/Scheduler.js';
 import type { RouterPluginAsyncCallback } from '@/types/serverType.js';
 import { getDefaultLogLevel } from '@/util/defaults.js';
-import { ifDefined, mapToObj } from '@/util/index.js';
+import { ifDefined, isNonEmptyString, mapToObj } from '@/util/index.js';
+import { sanitizeForExec } from '@/util/strings.js';
 import {
   getEnvironmentLogLevel,
   getPrettyStreamOpts,
@@ -15,17 +16,20 @@ import type { LoggingSettings, SystemSettings } from '@tunarr/types';
 import { FeatureFlagMetadata } from '@tunarr/types';
 import type { SystemSettingsResponse } from '@tunarr/types/api';
 import {
+  BaseErrorSchema,
   GetFeatureFlagsResponseSchema,
+  RemoteStreamToolsStatusResponseSchema,
   SystemSettingsResponseSchema,
   UpdateBackupSettingsRequestSchema,
   UpdateFeatureFlagsRequestSchema,
+  UpdateRemoteStreamToolsRequestSchema,
   UpdateSystemSettingsRequestSchema,
 } from '@tunarr/types/api';
 import type { BackupSettings } from '@tunarr/types/schemas';
 import { BackupSettingsSchema, HealthCheckSchema } from '@tunarr/types/schemas';
 import { identity, isError, isNil, isUndefined, map } from 'lodash-es';
 import fs from 'node:fs/promises';
-import { Readable } from 'node:stream';
+import { Readable, pipeline } from 'node:stream';
 import { join } from 'path/posix';
 import type { PrettyOptions } from 'pino-pretty';
 import pretty from 'pino-pretty';
@@ -37,6 +41,8 @@ import { container } from '../container.ts';
 import { MigrationStateSchema } from '../db/SettingsDB.ts';
 import { NvidiaGpuDetectionHelper } from '../ffmpeg/builder/capabilities/NvidiaHardwareCapabilitiesFactory.ts';
 import { MeilisearchService } from '../services/MeilisearchService.ts';
+import { RemoteStreamToolService } from '../services/RemoteStreamToolService.ts';
+import { containsEtvTemplate } from '../stream/remote/RemoteStreamResolver.ts';
 import { SystemDevicesService } from '../services/SystemDevicesService.ts';
 import { Result } from '../types/result.ts';
 import { TruthyQueryParam } from '../types/schemas.ts';
@@ -85,6 +91,84 @@ export const systemApiRouter: RouterPluginAsyncCallback = async (
     async (req, res) => {
       const results = await req.serverCtx.healthCheckService.runAll();
       return res.send(results);
+    },
+  );
+
+  fastify.get(
+    '/system/remote-stream-tools',
+    {
+      schema: {
+        tags: ['System'],
+        response: {
+          200: RemoteStreamToolsStatusResponseSchema,
+        },
+      },
+    },
+    async (_req, res) => {
+      const toolService = container.get(RemoteStreamToolService);
+      return res.send(toolService.getStatus());
+    },
+  );
+
+  fastify.put(
+    '/system/remote-stream-tools',
+    {
+      schema: {
+        tags: ['System', 'Settings'],
+        body: UpdateRemoteStreamToolsRequestSchema,
+        response: {
+          200: RemoteStreamToolsStatusResponseSchema,
+          400: BaseErrorSchema,
+        },
+      },
+    },
+    async (req, res) => {
+      const sanitizedStreamlink =
+        'streamlinkExecutablePath' in req.body
+          ? isNonEmptyString(req.body.streamlinkExecutablePath)
+            ? sanitizeForExec(req.body.streamlinkExecutablePath)
+            : ''
+          : undefined;
+      if (
+        isNonEmptyString(sanitizedStreamlink) &&
+        containsEtvTemplate(sanitizedStreamlink)
+      ) {
+        return res.status(400).send({
+          message:
+            'Streamlink executable path cannot contain "{{" template sequences',
+        });
+      }
+
+      const sanitizedYtDlp =
+        'ytDlpExecutablePath' in req.body
+          ? isNonEmptyString(req.body.ytDlpExecutablePath)
+            ? sanitizeForExec(req.body.ytDlpExecutablePath)
+            : ''
+          : undefined;
+
+      await req.serverCtx.settings.directUpdate((file) => {
+        const next = { ...(file.system.remoteStreamTools ?? {}) };
+        if (sanitizedStreamlink !== undefined) {
+          if (isNonEmptyString(sanitizedStreamlink)) {
+            next.streamlinkExecutablePath = sanitizedStreamlink;
+          } else {
+            delete next.streamlinkExecutablePath;
+          }
+        }
+        if (sanitizedYtDlp !== undefined) {
+          if (isNonEmptyString(sanitizedYtDlp)) {
+            next.ytDlpExecutablePath = sanitizedYtDlp;
+          } else {
+            delete next.ytDlpExecutablePath;
+          }
+        }
+        file.system.remoteStreamTools = next;
+        return file;
+      });
+
+      const toolService = container.get(RemoteStreamToolService);
+      await toolService.detectTools();
+      return res.send(toolService.getStatus());
     },
   );
 
@@ -138,6 +222,27 @@ export const systemApiRouter: RouterPluginAsyncCallback = async (
       },
     },
     async (req, res) => {
+      return res.send(req.serverCtx.settings.migrationState);
+    },
+  );
+
+  fastify.put(
+    '/system/onboarding',
+    {
+      schema: {
+        tags: ['System'],
+        body: z.object({
+          complete: z.boolean(),
+        }),
+        response: {
+          200: MigrationStateSchema,
+        },
+      },
+    },
+    async (req, res) => {
+      await req.serverCtx.settings.updateBaseSettings('migration', {
+        onboardingComplete: req.body.complete,
+      });
       return res.send(req.serverCtx.settings.migrationState);
     },
   );
@@ -463,24 +568,43 @@ export const systemApiRouter: RouterPluginAsyncCallback = async (
         const gen = req.query.lineLimit
           ? take(streamFileBackwards(logFilePath), req.query.lineLimit)
           : streamFileBackwards(logFilePath);
-        let stream = Readable.from(gen).pipe(
-          new PassThrough({
-            transform(chunk: Buffer, _, callback) {
-              this.push(chunk.toString('utf-8') + '\n');
-              callback();
-            },
-          }),
-        );
+        // pipeline() forwards a read failure (e.g. the log file is missing)
+        // to the response stream. .pipe() does not, which leaves the
+        // download hanging and the error uncaught.
+        const lines = new PassThrough({
+          transform(chunk: Buffer, _, callback) {
+            this.push(chunk.toString('utf-8') + '\n');
+            callback();
+          },
+        });
+        // With pretty=true the response is a separate stream fed by
+        // pino-pretty. A read error must destroy it directly: pino-pretty only
+        // closes after its destination closes, so waiting for the second
+        // pipeline to tear it down would deadlock and the request would hang.
+        const prettyOut = req.query.pretty ? new PassThrough() : undefined;
+        pipeline(Readable.from(gen), lines, (err) => {
+          if (err) {
+            // a client that disconnects mid-download is not an error
+            if (!('code' in err) || err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+              logger.error(err, 'Error streaming log file download');
+            }
+            prettyOut?.destroy(err);
+          }
+        });
 
-        if (req.query.pretty) {
-          const out = new PassThrough();
+        let stream: PassThrough = lines;
+        if (prettyOut) {
           const prettyStream: PrettyOptions = {
             ...getPrettyStreamOpts(),
             colorize: false,
-            destination: out,
+            destination: prettyOut,
           };
-          stream.pipe(pretty.build(prettyStream));
-          stream = out;
+          pipeline(lines, pretty.build(prettyStream), (err) => {
+            if (err) {
+              prettyOut.destroy(err);
+            }
+          });
+          stream = prettyOut;
         }
         return res
           .header('content-type', 'text/plain')

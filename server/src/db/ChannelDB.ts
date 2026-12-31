@@ -17,7 +17,6 @@ import type { ContentProgramType } from '@tunarr/types/schemas';
 import { inject, injectable } from 'inversify';
 import type { MarkRequired } from 'ts-essentials';
 import type { BasicChannelRepository } from './channel/BasicChannelRepository.ts';
-import type { ChannelConfigRepository } from './channel/ChannelConfigRepository.ts';
 import type { ChannelProgramRepository } from './channel/ChannelProgramRepository.ts';
 import type { ChannelReadOpsRepository } from './channel/ChannelReadOpsRepository.ts';
 import type {
@@ -32,7 +31,6 @@ import type {
 import type { PageParams } from './interfaces/IChannelDB.ts';
 import type { Channel, ChannelOrm } from './schema/Channel.ts';
 import type { ProgramExternalId } from './schema/ProgramExternalId.ts';
-import type { ChannelSubtitlePreferences } from './schema/SubtitlePreferences.ts';
 import type {
   ChannelOrmWithPrograms,
   ChannelOrmWithRelations,
@@ -51,8 +49,6 @@ export class ChannelDB implements IChannelDB {
     private readonly channelProgram: ChannelProgramRepository,
     @inject(KEYS.LineupRepository)
     private readonly lineup: LineupRepository,
-    @inject(KEYS.ChannelConfigRepository)
-    private readonly channelConfig: ChannelConfigRepository,
     @inject(KEYS.ChannelReadOpsRepository)
     private readonly channelReadOps: ChannelReadOpsRepository,
   ) {}
@@ -185,6 +181,14 @@ export class ChannelDB implements IChannelDB {
     this.channelProgram.replaceChannelPrograms(channelId, programIds);
   }
 
+  getChannelProgramIds(channelId: string): Promise<string[]> {
+    return this.channelProgram.getChannelProgramIds(channelId);
+  }
+
+  addChannelPrograms(channelId: string, programIds: string[]): void {
+    this.channelProgram.addChannelPrograms(channelId, programIds);
+  }
+
   findChannelsForProgramId(programId: string): Promise<ChannelOrm[]> {
     return this.channelProgram.findChannelsForProgramId(programId);
   }
@@ -303,15 +307,7 @@ export class ChannelDB implements IChannelDB {
 
   removeProgramsFromAllLineups(
     programIds: ReadonlySet<string> | string[],
-  ): Promise<number> {
+  ): Promise<string[]> {
     return this.lineup.removeProgramsFromAllLineups(programIds);
-  }
-
-  // --- ChannelConfigRepository delegation ---
-
-  getChannelSubtitlePreferences(
-    id: string,
-  ): Promise<ChannelSubtitlePreferences[]> {
-    return this.channelConfig.getChannelSubtitlePreferences(id);
   }
 }

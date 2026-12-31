@@ -29,7 +29,6 @@ import type { UpdateChannelProgrammingRequest } from '@tunarr/types/api';
 import type { ContentProgramType } from '@tunarr/types/schemas';
 import type { MarkOptional, MarkRequired } from 'ts-essentials';
 import type { Json } from '../../types/schemas.ts';
-import type { ChannelSubtitlePreferences } from '../schema/SubtitlePreferences.ts';
 
 // TODO: I hate this type and it will go away ASAP. This is solely for compat between kysely and drizzle types
 export type ChannelAndLineup<ChannelType = ChannelOrm> = {
@@ -135,6 +134,15 @@ export interface IChannelDB {
    */
   replaceChannelPrograms(channelId: string, programIds: string[]): void;
 
+  getChannelProgramIds(channelId: string): Promise<string[]>;
+
+  /**
+   * Associate programs with a channel, keeping the ones already there.
+   * @param channelId
+   * @param programIds
+   */
+  addChannelPrograms(channelId: string, programIds: string[]): void;
+
   updateLineup(
     id: string,
     req: UpdateChannelProgrammingRequest,
@@ -173,7 +181,7 @@ export interface IChannelDB {
 
   removeProgramsFromAllLineups(
     programIds: ReadonlySet<string> | string[],
-  ): Promise<number>;
+  ): Promise<string[]>;
 
   loadAllLineupConfigs(
     forceRead?: boolean,
@@ -203,15 +211,24 @@ export interface IChannelDB {
 
   updateChannelStartTime(id: string, newTime: number): Promise<void>;
 
-  getChannelSubtitlePreferences(
-    id: string,
-  ): Promise<ChannelSubtitlePreferences[]>;
-
   findChannelsForProgramId(programId: string): Promise<ChannelOrm[]>;
 }
 export type UpdateChannelLineupRequest = MarkOptional<
-  MarkNullable<Omit<Lineup, 'lastUpdated'>, 'schedule' | 'scheduleSeed'>,
-  'version' | 'onDemandConfig' | 'items' | 'startTimeOffsets' | 'scheduleSeed'
+  MarkNullable<
+    Omit<Lineup, 'lastUpdated'>,
+    | 'schedule'
+    | 'scheduleSeed'
+    | 'scheduleProgramIds'
+    | 'rebuildEachCycle'
+    | 'cycles'
+    | 'nextCycleSnapshot'
+  >,
+  | 'version'
+  | 'onDemandConfig'
+  | 'items'
+  | 'startTimeOffsets'
+  | 'scheduleSeed'
+  | 'scheduleProgramIds'
 >;
 
 export type PageParams = {

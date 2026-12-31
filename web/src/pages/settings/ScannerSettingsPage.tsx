@@ -1,89 +1,121 @@
-import { NumericFormControllerText } from '@/components/util/TypedController.tsx';
+import {
+  type ScanScheduleFormValues,
+  formValuesToScanSchedule,
+  scanScheduleToFormValues,
+  scannerSettingsSections,
+  useScannerSettingsForm,
+} from '@/components/settings/scanner/scannerSettingsForm.ts';
+import { ScannerSettingsView } from '@/components/settings/scanner/ScannerSettingsView.tsx';
+import UnsavedNavigationAlert from '@/components/settings/UnsavedNavigationAlert.tsx';
+import { useFormStatus } from '@/components/ui/patterns/Form';
 import {
   getApiSettingsMediaSourceOptions,
+  getApiSettingsMediaSourceQueryKey,
+  getApiTasksOptions,
+  getApiTasksQueryKey,
+  getApiVersionOptions,
   putApiSettingsMediaSourceMutation,
 } from '@/generated/@tanstack/react-query.gen.ts';
-import { Trans, useLingui } from '@lingui/react/macro';
-import { Box, Button, Stack } from '@mui/material';
-import { useMutation, useSuspenseQuery } from '@tanstack/react-query';
-import type { GlobalMediaSourceSettings } from '@tunarr/types/schemas';
+import { getApiErrorMessage } from '@/helpers/apiError.ts';
+import { useLingui } from '@lingui/react/macro';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from '@tanstack/react-query';
+import type { LibraryScanSchedule } from '@tunarr/types/schemas';
+import { isNumber, minBy } from 'lodash-es';
 import { useSnackbar } from 'notistack';
-import { useCallback } from 'react';
-import { useForm } from 'react-hook-form';
+import { useState } from 'react';
+import { flushSync } from 'react-dom';
+
+const ScanLibrariesTaskId = 'ScanLibrariesTask';
 
 export const ScannerSettingsPage = () => {
-  const { t } = useLingui();
   const { data: mediaSourceSettings } = useSuspenseQuery(
     getApiSettingsMediaSourceOptions(),
   );
+  const { data: tasks } = useQuery(getApiTasksOptions());
+  const { data: version } = useQuery(getApiVersionOptions());
 
-  const settingsForm = useForm<GlobalMediaSourceSettings>({
-    defaultValues: mediaSourceSettings,
-  });
+  const nextScanEpoch = minBy(
+    tasks
+      ?.find((task) => task.id === ScanLibrariesTaskId)
+      ?.scheduledTasks.map((scheduled) => scheduled.nextExecutionEpoch)
+      .filter(isNumber),
+  );
 
+  return (
+    <ScannerSettingsContent
+      scanSchedule={mediaSourceSettings.scanSchedule}
+      nextScanEpoch={nextScanEpoch}
+      serverTimeZone={version?.timeZone}
+    />
+  );
+};
+
+const ScannerSettingsContent = ({
+  scanSchedule,
+  nextScanEpoch,
+  serverTimeZone,
+}: {
+  scanSchedule: LibraryScanSchedule;
+  nextScanEpoch?: number;
+  serverTimeZone?: string;
+}) => {
+  const { t } = useLingui();
+  const queryClient = useQueryClient();
   const snackbar = useSnackbar();
+
+  const [defaultValues, setDefaultValues] = useState<ScanScheduleFormValues>(
+    () => scanScheduleToFormValues(scanSchedule),
+  );
 
   const updateMediaSourceSettingsMut = useMutation({
     ...putApiSettingsMediaSourceMutation(),
-    onSuccess: (returned) => {
-      settingsForm.reset(returned);
-      snackbar.enqueueSnackbar({
-        variant: 'success',
-        message: t`Successfully updated Media Source settings.`,
-      });
-    },
-    onError: (err) => {
-      console.error(err);
-      snackbar.enqueueSnackbar({
-        variant: 'error',
-        message: t`Failed to update Media Source settings. Please check server and browser logs for details.`,
-      });
-    },
   });
 
-  const onSubmit = useCallback(
-    (data: GlobalMediaSourceSettings) => {
-      updateMediaSourceSettingsMut.mutate({
-        body: data,
+  const save = async (values: ScanScheduleFormValues) => {
+    try {
+      const returned = await updateMediaSourceSettingsMut.mutateAsync({
+        body: { scanSchedule: formValuesToScanSchedule(values) },
       });
-    },
-    [updateMediaSourceSettingsMut],
-  );
+      const next = scanScheduleToFormValues(returned.scanSchedule);
+      flushSync(() => setDefaultValues(next));
+      form.reset(next);
+      queryClient.setQueryData(getApiSettingsMediaSourceQueryKey(), returned);
+      snackbar.enqueueSnackbar({
+        variant: 'success',
+        message: t`Successfully updated scanner settings.`,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: getApiTasksQueryKey(),
+      });
+    } catch (err) {
+      console.error(err);
+      const message =
+        getApiErrorMessage(err) ??
+        t`Please check server and browser logs for details.`;
+      snackbar.enqueueSnackbar({
+        variant: 'error',
+        message: t`Failed to update scanner settings. ${message}`,
+      });
+    }
+  };
 
-  const onError = useCallback(() => {
-    snackbar.enqueueSnackbar({
-      variant: 'error',
-      message: t`There was an error submitting the request to update Media Source settings. Please check the form and try again`,
-    });
-  }, [snackbar, t]);
+  const form = useScannerSettingsForm(defaultValues, save);
+  const status = useFormStatus(form, defaultValues, scannerSettingsSections);
 
   return (
-    <Stack>
-      <Box
-        component="form"
-        onSubmit={settingsForm.handleSubmit(onSubmit, onError)}
-      >
-        <Stack gap={2}>
-          <NumericFormControllerText
-            control={settingsForm.control}
-            name="rescanIntervalHours"
-            prettyFieldName={t`Rescan Interval (hours)`}
-            TextFieldProps={{
-              label: t`Rescan Interval (hours)`,
-              helperText: t`How frequently libraries should be scanned (starting from midnight).`,
-            }}
-          />
-          <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Button
-              type="submit"
-              variant="contained"
-              disabled={!settingsForm.formState.isDirty}
-            >
-              <Trans>Save</Trans>
-            </Button>
-          </Box>
-        </Stack>
-      </Box>
-    </Stack>
+    <>
+      <ScannerSettingsView
+        form={form}
+        defaultValues={defaultValues}
+        nextScanEpoch={nextScanEpoch}
+        serverTimeZone={serverTimeZone}
+      />
+      <UnsavedNavigationAlert isDirty={status.changes > 0} />
+    </>
   );
 };
