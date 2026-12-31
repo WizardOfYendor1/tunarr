@@ -291,6 +291,7 @@ export type WithChannelIdFilter<T> = T & {
 };
 
 export type ProgramCanonicalIdLookupResult = {
+  tvShowUuid?: Nullable<string>;
   uuid: string;
   // Pre-alpha programs will not have this on first run
   canonicalId: Nullable<string>;

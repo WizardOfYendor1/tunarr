@@ -161,6 +161,7 @@ export class ProgramSearchRepository {
           libraryId: true,
           externalKey: true,
           state: true,
+          tvShowUuid: true,
         },
         limit: 500,
       });
@@ -177,6 +178,7 @@ export class ProgramSearchRepository {
           uuid: item.uuid,
           libraryId: item.libraryId,
           state: item.state,
+          tvShowUuid: item.tvShowUuid,
         };
       }
     }

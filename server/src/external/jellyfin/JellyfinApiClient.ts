@@ -883,11 +883,9 @@ export class JellyfinApiClient extends MediaSourceApiClient<JellyfinItemTypes> {
       ),
   ): AsyncIterable<OutType> {
     const count = await this.getChildItemCount(parentId, itemType);
-    if (count.isFailure()) {
-      return count;
-    }
-
-    const totalPages = Math.ceil(count.get() / pageSize);
+    // Returning from an async generator looks like an empty listing to the
+    // scanner, which would mark every existing child missing.
+    const totalPages = Math.ceil(count.getOrThrow() / pageSize);
 
     const onItem = (item: ApiJellyfinItem) => {
       if (isJellyfinType(item, itemType)) {

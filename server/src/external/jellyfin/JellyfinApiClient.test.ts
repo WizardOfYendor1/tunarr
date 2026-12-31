@@ -292,6 +292,16 @@ describe('JellyfinApiClient library scans with Jellyfin collections', () => {
     ]);
   });
 
+  it('rejects a failed season count instead of reporting an empty show', async () => {
+    const client = makeMinimalJellyfinClient();
+    vi.spyOn(client, 'getChildItemCount').mockResolvedValue(
+      Result.failure('count failed'),
+    );
+    await expect(
+      collect(client.getShowSeasons('series')),
+    ).rejects.toBeDefined();
+  });
+
   it('returns shows that belong to a collection', async () => {
     const client = makeMinimalJellyfinClient();
     mockJellyfinWithCollection(

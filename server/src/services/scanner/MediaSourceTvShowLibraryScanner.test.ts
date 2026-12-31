@@ -441,10 +441,9 @@ const rescanSeasonKey = 'rescan-season';
 const rescanEpisodeKey = 'rescan-episode';
 
 /**
- * A server whose show has one season with one episode. Used to assert that a
- * single-show rescan walks past the show row itself.
+ * Mock Jellyfin listings with one season and one episode per show.
  */
-class SingleShowScanner extends MediaSourceTvShowLibraryScanner<
+class MockJellyfinScanner extends MediaSourceTvShowLibraryScanner<
   'jellyfin',
   MediaSourceApiClient,
   JellyfinShow,
@@ -473,7 +472,15 @@ class SingleShowScanner extends MediaSourceTvShowLibraryScanner<
         scanEnded: vi.fn(),
       } as unknown as MediaSourceProgressService,
       {
-        execute: (uuid: string) => programDb.getProgramGrouping(uuid),
+        execute: async (uuid: string) => {
+          const grouping = await programDb.getProgramGrouping(uuid);
+          if (grouping)
+            return {
+              ...grouping,
+              externalId: grouping.externalKey,
+              identifiers: [],
+            };
+        },
       } as unknown as GetProgramGroupingById,
       {} as ExternalSubtitleDownloader,
     );
@@ -491,16 +498,30 @@ class SingleShowScanner extends MediaSourceTvShowLibraryScanner<
     throw new Error('not implemented for test');
   }
 
+  shows: [string, string, string][] = [
+    [rescanShowKey, rescanSeasonKey, rescanEpisodeKey],
+  ];
+
   protected async *getTvShowLibraryContents(): AsyncIterable<JellyfinShow> {
-    yield { externalId: rescanShowKey } as JellyfinShow;
+    for (const [externalId] of this.shows) {
+      yield { externalId } as JellyfinShow;
+    }
   }
 
-  protected async *getTvShowSeasons(): AsyncIterable<JellyfinSeason> {
-    yield { externalId: rescanSeasonKey } as JellyfinSeason;
+  protected async *getTvShowSeasons(
+    show: JellyfinShow,
+  ): AsyncIterable<JellyfinSeason> {
+    const externalId = this.shows.find(([key]) => key === show.externalId)?.[1];
+    if (externalId) yield { externalId } as JellyfinSeason;
   }
 
-  protected async *getSeasonEpisodes(): AsyncIterable<JellyfinEpisode> {
-    yield { externalId: rescanEpisodeKey } as JellyfinEpisode;
+  protected async *getSeasonEpisodes(
+    season: JellyfinSeason,
+  ): AsyncIterable<JellyfinEpisode> {
+    const externalId = this.shows.find(
+      ([, key]) => key === season.externalId,
+    )?.[2];
+    if (externalId) yield { externalId } as JellyfinEpisode;
   }
 
   protected getEntityExternalKey(
@@ -521,7 +542,22 @@ class SingleShowScanner extends MediaSourceTvShowLibraryScanner<
         episodeNumber: 1,
         sourceType: 'jellyfin',
         season: { index: 1 },
-        identifiers: [],
+        mediaItem: {
+          duration: 30000,
+          resolution: { widthPx: 1920, heightPx: 1080 },
+          streams: [],
+          locations: [
+            {
+              sourceType: 'jellyfin',
+              type: 'remote',
+              path: '/tv/' + episode.externalId + '.mkv',
+            },
+          ],
+        },
+        identifiers: [
+          { type: 'jellyfin', id: episode.externalId },
+          { type: 'tvdb', id: '123' },
+        ],
         artwork: [],
         actors: [],
         genres: [],
@@ -538,8 +574,11 @@ class SingleShowScanner extends MediaSourceTvShowLibraryScanner<
       Result.success({
         externalId,
         canonicalId: `canonical-${externalId}`,
-        title: 'Show',
-        identifiers: [],
+        title: externalId.split('-')[0],
+        identifiers: [
+          { type: 'jellyfin', id: externalId },
+          { type: 'tvdb', id: '456' },
+        ],
         artwork: [],
         actors: [],
         genres: [],
@@ -558,7 +597,7 @@ class SingleShowScanner extends MediaSourceTvShowLibraryScanner<
         canonicalId: `canonical-${externalId}`,
         title: 'Season 1',
         index: 1,
-        identifiers: [],
+        identifiers: [{ type: 'jellyfin', id: externalId }],
         artwork: [],
         genres: [],
         studios: [],
@@ -620,7 +659,7 @@ describe('MediaSourceTvShowLibraryScanner single-show rescan depth', () => {
   }) => {
     const { mediaSource, library } = await seedMediaSourceLibrary(drizzle);
     const { searchService } = makeSearchService();
-    const scanner = new SingleShowScanner(
+    const scanner = new MockJellyfinScanner(
       programDb,
       searchService,
       mediaSource,
@@ -648,4 +687,127 @@ describe('MediaSourceTvShowLibraryScanner single-show rescan depth', () => {
     expect(episodeRow?.seasonUuid).toBe(seasonRow?.uuid);
     expect(episodeRow?.tvShowUuid).toBe(showRow?.uuid);
   });
+});
+
+test('mock Jellyfin full scans keep episode parents consistent across moves', async ({
+  drizzle,
+  programDb,
+}) => {
+  const { mediaSource, library } = await seedMediaSourceLibrary(drizzle);
+  const { searchService, updatePrograms } = makeSearchService();
+  const scanner = new MockJellyfinScanner(
+    programDb,
+    searchService,
+    mediaSource,
+  );
+  scanner.shows = [
+    ['A-old', 'A1', 'A1E1'],
+    ['B-old', 'B1', 'B1E1'],
+    ['C', 'C1', 'C1E1'],
+    ['D-old', 'D1', 'D1E1'],
+  ];
+  await scanner.scan({ library, force: true });
+  const original = await drizzle.query.program.findMany({
+    where: eq(Program.libraryId, library.uuid),
+  });
+  expect(original).toHaveLength(4);
+  scanner.shows = [
+    ['A-new', 'A2', 'A2E1'],
+    ['B-new', 'B2', 'B2E1'],
+    ['C', 'C1', 'C1E1'],
+    ['D-new', 'D1', 'D1E1'],
+  ];
+  vi.mocked(searchService.indexEpisodes).mockClear();
+  await scanner.scan({ library, force: false });
+  expect(searchService.indexEpisodes).toHaveBeenCalledTimes(3);
+  const episodes = await drizzle.query.program.findMany({
+    where: eq(Program.libraryId, library.uuid),
+  });
+  const groups = await drizzle.query.programGrouping.findMany({
+    where: eq(ProgramGrouping.libraryId, library.uuid),
+  });
+  expect(episodes).toHaveLength(6);
+  expect(groups).toHaveLength(13);
+  for (const [showKey, seasonKey, episodeKey] of scanner.shows) {
+    const show = groups.find((g) => g.externalKey === showKey);
+    const season = groups.find((g) => g.externalKey === seasonKey);
+    const episode = episodes.find((p) => p.externalKey === episodeKey);
+    expect(show?.state, showKey).toBe('ok');
+    expect(searchService.indexShow).toHaveBeenCalledWith(
+      expect.objectContaining({ uuid: show?.uuid, externalId: showKey }),
+    );
+    expect(season).toMatchObject({ state: 'ok', showUuid: show?.uuid });
+    expect(episode, episodeKey).toMatchObject({
+      state: 'ok',
+      tvShowUuid: show?.uuid,
+      seasonUuid: season?.uuid,
+    });
+    expect(
+      await programDb.getProgramGroupingByExternalId({
+        sourceType: 'jellyfin',
+        externalSourceId: mediaSource.uuid,
+        externalKey: showKey,
+      }),
+    ).toMatchObject({ uuid: show?.uuid });
+  }
+  for (const key of ['A-old', 'A1', 'B-old', 'B1', 'D-old']) {
+    expect(groups.find((g) => g.externalKey === key)?.state).toBe('missing');
+  }
+  for (const ep of original) {
+    const retained = episodes.find((p) => p.uuid === ep.uuid);
+    expect(retained?.state).toBe(
+      ['C1E1', 'D1E1'].includes(ep.externalKey) ? 'ok' : 'missing',
+    );
+  }
+  expect(searchService.indexEpisodes).toHaveBeenCalledWith([
+    expect.objectContaining({
+      externalId: 'D1E1',
+      season: expect.objectContaining({
+        show: expect.objectContaining({ externalId: 'D-new' }),
+      }),
+    }),
+  ]);
+  const files = await drizzle.query.programMediaFile.findMany();
+  for (const key of ['A2E1', 'B2E1']) {
+    expect(files.some((file) => file.path === '/tv/' + key + '.mkv')).toBe(
+      true,
+    );
+  }
+  const old = original.find((p) => p.externalKey === 'A1E1');
+  if (!old) throw new Error('Expected original episode');
+  const reused = original.find((p) => p.externalKey === 'D1E1');
+  if (!reused) throw new Error('Expected retained episode');
+  expect(await programDb.getLineupProgramById(reused.uuid)).toMatchObject({
+    state: 'ok',
+    tvShowUuid: groups.find((g) => g.externalKey === 'D-new')?.uuid,
+  });
+  expect(await programDb.getLineupProgramById(old.uuid)).toMatchObject({
+    state: 'missing',
+    externalKey: 'A1E1',
+  });
+  expect(updatePrograms).toHaveBeenCalledWith(
+    expect.arrayContaining(
+      original
+        .filter((p) => ['A1E1', 'B1E1'].includes(p.externalKey))
+        .map((p) => ({ id: p.uuid, state: 'missing' })),
+    ),
+  );
+
+  await scanner.scan({ library, force: true });
+  expect(
+    await drizzle.query.program.findMany({
+      where: eq(Program.libraryId, library.uuid),
+      columns: { uuid: true, state: true, tvShowUuid: true, seasonUuid: true },
+      orderBy: (fields, { asc }) => asc(fields.uuid),
+    }),
+  ).toEqual(
+    episodes
+      .map(({ uuid, state, tvShowUuid, seasonUuid }) => ({
+        uuid,
+        state,
+        tvShowUuid,
+        seasonUuid,
+      }))
+      .sort((a, b) => a.uuid.localeCompare(b.uuid)),
+  );
 });

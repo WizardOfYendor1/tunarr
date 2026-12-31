@@ -595,6 +595,9 @@ export abstract class MediaSourceTvShowLibraryScanner<
         const fullEpisode = fullMetadataResult.get();
 
         if (
+          // A season can move to a new show while its episodes keep their Etags.
+          // Refresh the episode and its search document when its parent changes.
+          existing[externalKey]?.tvShowUuid === show.uuid &&
           canSkipUnchangedProgram(
             existing[externalKey],
             fullEpisode.canonicalId,
